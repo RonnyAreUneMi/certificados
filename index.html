@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Separador de Certificados PDF</title>
+    
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Lucide Icons CDN -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- PDF.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    
+    <!-- PDF-Lib -->
+    <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+</head>
+<body class="bg-gradient-to-br from-blue-50 to-indigo-100 min-h-screen p-6">
+    <div class="max-w-7xl mx-auto">
+        <!-- Header -->
+        <div class="bg-white rounded-xl shadow-lg p-8 mb-6">
+            <h1 class="text-3xl font-bold text-gray-800 mb-2 flex items-center gap-3">
+                <i data-lucide="file-text" class="text-blue-600" style="width: 36px; height: 36px;"></i>
+                Separador de Certificados PDF
+            </h1>
+            <p class="text-gray-600 mb-6">
+                Carga tu PDF de certificados y descarga cada uno por separado con el nombre de la persona
+            </p>
+
+            <!-- Upload Area -->
+            <div id="uploadArea" class="flex flex-col items-center justify-center w-full h-32 border-2 border-dashed border-blue-300 rounded-lg cursor-pointer bg-blue-50 hover:bg-blue-100 transition-colors">
+                <div class="flex flex-col items-center justify-center pt-5 pb-6">
+                    <i data-lucide="upload" class="text-blue-500 mb-2" style="width: 40px; height: 40px;"></i>
+                    <p class="text-sm text-gray-600">
+                        <span class="font-semibold">Click para cargar</span> o arrastra tu PDF aquí
+                    </p>
+                </div>
+                <input type="file" id="fileInput" class="hidden" accept="application/pdf">
+            </div>
+        </div>
+
+        <!-- Loading -->
+        <div id="loading" class="hidden text-center py-12 bg-white rounded-xl shadow-lg">
+            <div class="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mb-4"></div>
+            <p class="text-gray-600">Procesando PDF...</p>
+        </div>
+
+        <!-- Controls -->
+        <div id="controls" class="hidden bg-white rounded-xl shadow-lg p-6 mb-6 flex gap-3 flex-wrap">
+            <button onclick="selectAll()" class="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors flex items-center gap-2">
+                <i data-lucide="check-square" style="width: 18px; height: 18px;"></i>
+                Seleccionar todos
+            </button>
+            <button onclick="deselectAll()" class="px-4 py-2 bg-gray-500 text-white rounded-lg hover:bg-gray-600 transition-colors flex items-center gap-2">
+                <i data-lucide="square" style="width: 18px; height: 18px;"></i>
+                Deseleccionar todos
+            </button>
+            <button id="downloadSelectedBtn" onclick="downloadSelected()" disabled class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors flex items-center gap-2 disabled:bg-gray-300 disabled:cursor-not-allowed">
+                <i data-lucide="download" style="width: 18px; height: 18px;"></i>
+                Descargar seleccionados <span id="selectedCount" class="bg-white text-green-600 px-2 py-1 rounded-full text-sm font-bold ml-1">0</span>
+            </button>
+        </div>
+
+        <!-- Grid -->
+        <div id="grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"></div>
+    </div>
+
+    <script>
+        // Configurar PDF.js
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        let pages = [];
+        let selectedPages = new Set();
+        let originalPdfBytes = null;
+        let originalFile = null; // Guardar el archivo original
+
+        // Inicializar iconos de Lucide
+        function initIcons() {
+            lucide.createIcons();
+        }
+
+        // Setup upload area
+        const uploadArea = document.getElementById('uploadArea');
+        const fileInput = document.getElementById('fileInput');
+
+        uploadArea.addEventListener('click', () => fileInput.click());
+        
+        uploadArea.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            uploadArea.classList.add('bg-blue-200');
+        });
+
+        uploadArea.addEventListener('dragleave', () => {
+            uploadArea.classList.remove('bg-blue-200');
+        });
+
+        uploadArea.addEventListener('drop', (e) => {
+            e.preventDefault();
+            uploadArea.classList.remove('bg-blue-200');
+            const file = e.dataTransfer.files[0];
+            if (file && file.type === 'application/pdf') {
+                handleFile(file);
+            }
+        });
+
+        fileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (file) handleFile(file);
+        });
+
+        function extractNameFromText(text) {
+            const lines = text.split('\n');
+            for (let line of lines) {
+                line = line.trim();
+                if (line && !line.includes('Por su destacado') && !line.includes('PRESIDENTE') 
+                    && !line.includes('REPRESENTANTE') && !line.includes('MILAGRO')
+                    && !line.includes('ROXANA') && !line.includes('PAOLA')
+                    && !line.includes('FEUE') && !line.includes('OCS')
+                    && line.length > 5 && line.length < 60) {
+                    const cleanName = line.replace(/[^a-zA-ZáéíóúÁÉÍÓÚñÑ\s]/g, '').trim();
+                    const words = cleanName.split(' ').filter(w => w.length > 0);
+                    if (words.length >= 2 && words.length <= 6) {
+                        return cleanName;
+                    }
+                }
+            }
+            return null;
+        }
+
+        function formatFileName(fullName) {
+            if (!fullName) return 'certificado';
+            
+            const nameParts = fullName.split(' ').filter(p => p.length > 0);
+            if (nameParts.length < 2) return 'certificado';
+            
+            const firstName = nameParts[0].toLowerCase();
+            const lastName = nameParts[nameParts.length - 2].toLowerCase();
+            
+            // Remover acentos para el nombre del archivo
+            const cleanFirstName = firstName.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+            const cleanLastName = lastName.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+            
+            return `certificado_${cleanFirstName}${cleanLastName}`;
+        }
+
+        async function handleFile(file) {
+            document.getElementById('loading').classList.remove('hidden');
+            document.getElementById('controls').classList.add('hidden');
+            document.getElementById('grid').innerHTML = '';
+            pages = [];
+            selectedPages.clear();
+
+            try {
+                // Guardar el archivo original
+                originalFile = file;
+                
+                // Leer el archivo como ArrayBuffer
+                const arrayBuffer = await file.arrayBuffer();
+                
+                // Crear una copia de los bytes para evitar el detach
+                originalPdfBytes = new Uint8Array(arrayBuffer).buffer;
+                
+                // Cargar con PDF.js para renderizar
+                const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+                const pdf = await loadingTask.promise;
+                const totalPages = pdf.numPages;
+
+                console.log(`PDF cargado: ${totalPages} páginas`);
+
+                for (let i = 1; i <= totalPages; i++) {
+                    const page = await pdf.getPage(i);
+                    
+                    // Extract text
+                    const textContent = await page.getTextContent();
+                    const text = textContent.items.map(item => item.str).join('\n');
+                    const fullName = extractNameFromText(text);
+                    const fileName = formatFileName(fullName);
+                    
+                    // Render page
+                    const viewport = page.getViewport({ scale: 1.5 });
+                    const canvas = document.createElement('canvas');
+                    const context = canvas.getContext('2d');
+                    canvas.width = viewport.width;
+                    canvas.height = viewport.height;
+                    
+                    await page.render({
+                        canvasContext: context,
+                        viewport: viewport
+                    }).promise;
+                    
+                    const thumbnail = canvas.toDataURL('image/jpeg', 0.6);
+                    
+                    pages.push({
+                        pageNum: i,
+                        fullName: fullName || 'Nombre no detectado',
+                        fileName,
+                        thumbnail
+                    });
+                    
+                    console.log(`Página ${i}: ${fullName || 'Sin nombre'}`);
+                }
+
+                displayPages();
+                document.getElementById('controls').classList.remove('hidden');
+                initIcons();
+            } catch (error) {
+                console.error('Error completo:', error);
+                alert('Error al procesar el PDF: ' + error.message + '\n\nPor favor, verifica que el archivo sea un PDF válido.');
+            } finally {
+                document.getElementById('loading').classList.add('hidden');
+            }
+        }
+
+        function displayPages() {
+            const grid = document.getElementById('grid');
+            grid.innerHTML = '';
+
+            pages.forEach(pageData => {
+                const card = document.createElement('div');
+                card.className = 'bg-white rounded-lg shadow-md overflow-hidden transition-all hover:shadow-lg';
+                card.id = `card-${pageData.pageNum}`;
+                
+                card.innerHTML = `
+                    <div class="cursor-pointer" onclick="toggleSelection(${pageData.pageNum})">
+                        <img src="${pageData.thumbnail}" alt="Página ${pageData.pageNum}" class="w-full h-64 object-contain bg-gray-50">
+                    </div>
+                    <div class="p-4">
+                        <div class="flex items-start justify-between mb-3">
+                            <div class="flex-1">
+                                <p class="text-sm text-gray-500 mb-1">Página ${pageData.pageNum}</p>
+                                <p class="font-semibold text-gray-800 text-sm break-words">${pageData.fullName}</p>
+                                <p class="text-xs text-gray-500 mt-1">${pageData.fileName}.pdf</p>
+                            </div>
+                            <button onclick="toggleSelection(${pageData.pageNum})" class="ml-2 flex-shrink-0">
+                                <i data-lucide="square" id="icon-${pageData.pageNum}" class="text-gray-400" style="width: 24px; height: 24px;"></i>
+                            </button>
+                        </div>
+                        <button onclick="downloadSingle(${pageData.pageNum})" class="w-full px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors flex items-center justify-center gap-2">
+                            <i data-lucide="download" style="width: 18px; height: 18px;"></i>
+                            Descargar
+                        </button>
+                    </div>
+                `;
+                
+                grid.appendChild(card);
+            });
+            
+            initIcons();
+        }
+
+        function toggleSelection(pageNum) {
+            const card = document.getElementById(`card-${pageNum}`);
+            const icon = document.getElementById(`icon-${pageNum}`);
+            
+            if (selectedPages.has(pageNum)) {
+                selectedPages.delete(pageNum);
+                card.classList.remove('ring-4', 'ring-blue-500');
+                icon.setAttribute('data-lucide', 'square');
+                icon.classList.remove('text-blue-600');
+                icon.classList.add('text-gray-400');
+            } else {
+                selectedPages.add(pageNum);
+                card.classList.add('ring-4', 'ring-blue-500');
+                icon.setAttribute('data-lucide', 'check-square');
+                icon.classList.remove('text-gray-400');
+                icon.classList.add('text-blue-600');
+            }
+            
+            initIcons();
+            updateSelectedCount();
+        }
+
+        function updateSelectedCount() {
+            const count = selectedPages.size;
+            document.getElementById('selectedCount').textContent = count;
+            document.getElementById('downloadSelectedBtn').disabled = count === 0;
+        }
+
+        function selectAll() {
+            pages.forEach(page => {
+                if (!selectedPages.has(page.pageNum)) {
+                    selectedPages.add(page.pageNum);
+                    const card = document.getElementById(`card-${page.pageNum}`);
+                    const icon = document.getElementById(`icon-${page.pageNum}`);
+                    card.classList.add('ring-4', 'ring-blue-500');
+                    icon.setAttribute('data-lucide', 'check-square');
+                    icon.classList.remove('text-gray-400');
+                    icon.classList.add('text-blue-600');
+                }
+            });
+            initIcons();
+            updateSelectedCount();
+        }
+
+        function deselectAll() {
+            selectedPages.clear();
+            pages.forEach(page => {
+                const card = document.getElementById(`card-${page.pageNum}`);
+                const icon = document.getElementById(`icon-${page.pageNum}`);
+                card.classList.remove('ring-4', 'ring-blue-500');
+                icon.setAttribute('data-lucide', 'square');
+                icon.classList.remove('text-blue-600');
+                icon.classList.add('text-gray-400');
+            });
+            initIcons();
+            updateSelectedCount();
+        }
+
+        async function downloadSingle(pageNum) {
+            const pageData = pages.find(p => p.pageNum === pageNum);
+            if (!pageData) {
+                console.error('No se encontró la página:', pageNum);
+                return;
+            }
+
+            try {
+                console.log(`Intentando descargar página ${pageNum}...`);
+                
+                // Leer el archivo original de nuevo para evitar problemas de ArrayBuffer
+                const arrayBuffer = await originalFile.arrayBuffer();
+                const uint8Array = new Uint8Array(arrayBuffer);
+                
+                // Cargar el PDF original con PDF-Lib
+                const pdfDoc = await PDFLib.PDFDocument.load(uint8Array);
+                
+                // Crear un nuevo documento
+                const newPdf = await PDFLib.PDFDocument.create();
+                
+                // Copiar la página específica (índice es pageNum - 1)
+                const [copiedPage] = await newPdf.copyPages(pdfDoc, [pageNum - 1]);
+                newPdf.addPage(copiedPage);
+                
+                // Guardar como bytes
+                const pdfBytes = await newPdf.save();
+                
+                console.log(`PDF generado: ${pdfBytes.length} bytes`);
+                
+                // Crear blob y descargar
+                const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `${pageData.fileName}.pdf`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                
+                // Limpiar después de un momento
+                setTimeout(() => URL.revokeObjectURL(url), 100);
+                
+                console.log(`Descarga completada: ${pageData.fileName}.pdf`);
+            } catch (error) {
+                console.error('Error detallado al descargar:', error);
+                console.error('Stack:', error.stack);
+                alert('Error al descargar el certificado: ' + error.message);
+            }
+        }
+
+        async function downloadSelected() {
+            if (selectedPages.size === 0) {
+                alert('Selecciona al menos un certificado');
+                return;
+            }
+
+            const sortedPages = Array.from(selectedPages).sort((a, b) => a - b);
+            
+            console.log(`Descargando ${sortedPages.length} certificados...`);
+            
+            for (const pageNum of sortedPages) {
+                await downloadSingle(pageNum);
+                await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+            
+            console.log('Descargas completadas');
+        }
+
+        // Inicializar iconos al cargar
+        window.addEventListener('DOMContentLoaded', initIcons);
+    </script>
+</body>
+</html>
